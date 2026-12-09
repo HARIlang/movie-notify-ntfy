@@ -74,24 +74,21 @@ function formatCategoryLines(session) {
         category.price !== null &&
         category.price !== undefined &&
         category.price !== ""
-          ? ` | ₹${category.price}`
-          : "";
+          ? `₹${category.price}`
+          : "Price unavailable";
 
-      return `      ${name} — ${status}${price}`;
+      return `      • ${name} | ${price} | ${status}`;
     });
   }
 
-  // Fallback for providers that supply preformatted tier information.
   const tiers =
     typeof session?.tiers === "string"
       ? session.tiers.trim()
       : "";
 
-  if (tiers) {
-    return [`      ${tiers}`];
-  }
+  if (tiers) return [`      • ${tiers}`];
 
-  return ["      Availability information unavailable"];
+  return ["      • Availability information unavailable"];
 }
 
 /**
@@ -123,22 +120,23 @@ function formatTheatreGroups(sessions) {
   const lines = [];
 
   for (const [cinema, screens] of theatres) {
-    lines.push(cinema);
+    lines.push(`🎭 ${cinema}`);
+    lines.push("━━━━━━━━━━━━━━━━━━━━");
 
     for (const [screen, showtimes] of screens) {
-      lines.push(`  ${screen}`);
+      lines.push(`  🖥 ${screen}`);
+      lines.push("");
 
       for (const session of showtimes) {
         const time = session.time || "Time unavailable";
         const format =
           session.format || session.audi || "Format unavailable";
 
-        lines.push(`    ${time} | ${format}`);
+        lines.push(`  🕒 ${time} | ${format}`);
         lines.push(...formatCategoryLines(session));
+        lines.push("");
       }
     }
-
-    lines.push("");
   }
 
   return lines;
