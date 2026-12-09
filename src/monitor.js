@@ -92,50 +92,51 @@ function formatCategoryLines(session) {
 }
 
 /**
- * Group sessions by theatre and screen, then render their showtimes.
+ * Group showtimes by theatre.
  *
- * Screen metadata is used only when it is actually provided.
- * We never generate or assume screen numbers.
+ * Screen information is intentionally omitted because the
+ * currently inspected BMS response does not provide a confirmed
+ * screen number.
  */
 function formatTheatreGroups(sessions) {
   const theatres = new Map();
 
   for (const session of sessions) {
     const cinema = session.cinema || "Unknown cinema";
-    const screen = session.screen || "Screen information unavailable";
 
     if (!theatres.has(cinema)) {
-      theatres.set(cinema, new Map());
+      theatres.set(cinema, []);
     }
 
-    const screens = theatres.get(cinema);
-
-    if (!screens.has(screen)) {
-      screens.set(screen, []);
-    }
-
-    screens.get(screen).push(session);
+    theatres.get(cinema).push(session);
   }
 
   const lines = [];
 
-  for (const [cinema, screens] of theatres) {
+  for (const [cinema, showtimes] of theatres) {
     lines.push(`🎭 ${cinema}`);
     lines.push("━━━━━━━━━━━━━━━━━━━━");
 
-    for (const [screen, showtimes] of screens) {
-      lines.push(`  🖥 ${screen}`);
-      lines.push("");
+    for (const session of showtimes) {
+      const time = session.time || "Time unavailable";
 
-      for (const session of showtimes) {
-        const time = session.time || "Time unavailable";
-        const format =
-          session.format || session.audi || "Format unavailable";
+      lines.push(`  🕒 ${time}`);
 
-        lines.push(`  🕒 ${time} | ${format}`);
-        lines.push(...formatCategoryLines(session));
-        lines.push("");
+      const details = [
+        session.viewingFormat
+          ? `🎞 ${session.viewingFormat}`
+          : null,
+        session.language
+          ? `🗣 ${session.language}`
+          : null,
+      ].filter(Boolean);
+
+      if (details.length > 0) {
+        lines.push(`     ${details.join(" | ")}`);
       }
+
+      lines.push(...formatCategoryLines(session));
+      lines.push("");
     }
   }
 
@@ -244,9 +245,11 @@ export function decideProvider(pstate, input, cfg, p) {
     effectiveKind === "open" ? ex.matched : [];
 
   const present = new Set();
+
   const alerted = {
     ...(pstate.sidsAlerted ?? {}),
   };
+
   const missing = {
     ...(pstate.missing ?? {}),
   };
@@ -312,24 +315,17 @@ export function decideProvider(pstate, input, cfg, p) {
     base.closedTicks = 0;
   }
 
-  // Handle newly available showtimes.
+  // Handle available showtimes.
   if (effectiveKind === "open") {
-  //   const fresh = ex.matched.filter(
-  //     (session) =>
-  //       session.availability === "AVAILABLE" &&.   // avoid duplicate
-  //       !alerted[session.sid],
-  //   );
-
-
-
-   const fresh = ex.matched.filter( // allow duplicate
-  (session) => session.availability === "AVAILABLE",
-);
+    // Duplicate notifications are intentionally enabled for now.
+    const fresh = ex.matched.filter(
+      (session) => session.availability === "AVAILABLE",
+    );
 
     if (fresh.length > 0) {
       const movie = ex.movie || "Unknown movie";
 
-      // Group available showtimes by theatre and screen.
+      // Group available showtimes by theatre.
       const primaryLines = formatTheatreGroups(fresh);
 
       // Other venues are informational only.
