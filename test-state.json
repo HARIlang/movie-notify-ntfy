@@ -1,0 +1,24 @@
+{
+ "hbDate": "2026-12-09",
+ "retired": false,
+ "providers": {
+  "bookmyshow": {
+   "dateOpenAlerted": true,
+   "sidsAlerted": {
+    "846": true,
+    "5048": true,
+    "21821": true,
+    "26712": true
+   },
+   "missing": {},
+   "closedTicks": 0,
+   "failures": 0,
+   "brokenAlerted": false,
+   "lastGood": {
+    "kind": "open",
+    "note": null,
+    "at": "2026-12-09T15:37:25.344Z"
+   }
+  }
+ }
+}

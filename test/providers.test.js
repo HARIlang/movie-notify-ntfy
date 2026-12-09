@@ -9,6 +9,50 @@ import * as bms from "../src/providers/bookmyshow.js";
 const load = (f) => JSON.parse(readFileSync(fileURLToPath(new URL(`./fixtures/${f}`, import.meta.url)), "utf8"));
 const CFG = { tzOffsetMinutes: 330, currency: "₹" };
 
+function makeBmsAvailabilityPayload(statuses) {
+  return {
+    data: {
+      showtimeWidgets: [
+        {
+          type: "venue-card",
+          additionalData: {
+            venueCode: "PPAM",
+            venueName: "PVR: Palladium Mall, Ahmedabad",
+          },
+          showtimesSections: [
+            {
+              showtimes: [
+                {
+                  title: "08:00 AM",
+                  screenAttr: "IMAX",
+                  additionalData: {
+                    sessionId: "test-session-1",
+                    showTime: "08:00 AM",
+                  },
+                  customGestureCTA: {
+                    additionalData: {
+                      bottomSheetData: {
+                        widgets: statuses.map((status, index) => ({
+                          variableData: {
+                            seatType: `CATEGORY_${index + 1}`,
+                            seatCost: "500",
+                            seatAvalibility: status,
+                          },
+                        })),
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+
 test("toLocalTime converts API UTC timestamps to local clock time", () => {
   assert.equal(toLocalTime("2026-08-05T03:30", 330), "9:00 AM");  // verified against the site UI
   assert.equal(toLocalTime("2026-08-05T06:30", 330), "12:00 PM"); // noon boundary
@@ -71,19 +115,160 @@ test("bookmyshow: date codes drop the dashes", () => {
   assert.equal(bms.toDateCode("2026-09-25"), "20260925");
 });
 
-test("bookmyshow: extracts venue sessions and per-tier availability from a real capture", () => {
-  const ex = bms.extract(load("bms-open-date.json"), CFG, B_PARAMS);
+
+test("bookmyshow: extracts all venue sessions and structured category availability", () => {
+  const ex = bms.extract(
+    load("bms-open-date.json"),
+    CFG,
+    B_PARAMS
+  );
+
   assert.equal(ex.cinemaCount, 1);
   assert.equal(ex.sessionCount, 5);
   assert.equal(ex.matched.length, 5);
-  const s = ex.matched[0];
-  assert.equal(s.sid, "37929");
-  assert.equal(s.cinema, "PVR: Palladium Mall, Ahmedabad");
-  assert.equal(s.time, "08:00 AM"); // already local, so it is passed through untouched
-  assert.equal(s.format, "IMAX");
-  assert.equal(s.avail, null, "BMS never exposes exact seat counts");
-  assert.ok(s.tiers.includes("RECLINER ₹960 (ALMOST FULL)"));
-  assert.ok(s.tiers.includes("CLASSIC ₹470 (AVAILABLE)"));
+
+  // Verify every session is extracted in the expected order.
+  assert.deepEqual(
+    ex.matched.map((session) => session.sid),
+    ["37929", "37930", "37931", "37932", "37933"]
+  );
+
+  assert.deepEqual(
+    ex.matched.map((session) => session.time),
+    ["08:00 AM", "11:45 AM", "03:45 PM", "07:45 PM", "11:45 PM"]
+  );
+
+  // Every session has at least one bookable category.
+  assert.deepEqual(
+    ex.matched.map((session) => session.availability),
+    ["AVAILABLE", "AVAILABLE", "AVAILABLE", "AVAILABLE", "AVAILABLE"]
+  );
+
+  const firstSession = ex.matched[0];
+
+  assert.equal(firstSession.cinema, "PVR: Palladium Mall, Ahmedabad");
+  assert.equal(firstSession.format, "IMAX");
+  assert.ok(Array.isArray(firstSession.categories));
+  assert.ok(firstSession.categories.length > 0);
+
+  const findCategory = (session, name) =>
+    session.categories.find((category) => category.name === name);
+
+  // First session: verify category names, prices and statuses.
+  const recliner = findCategory(firstSession, "RECLINER");
+  const classic = findCategory(firstSession, "CLASSIC");
+
+  assert.ok(recliner);
+  assert.ok(classic);
+
+  assert.equal(recliner.price, 960);
+  assert.equal(recliner.status, "ALMOST FULL");
+  assert.equal(classic.price, 470);
+  assert.equal(classic.status, "AVAILABLE");
+
+  assert.ok(firstSession.tiers.includes("RECLINER ₹960 (ALMOST FULL)"));
+  assert.ok(firstSession.tiers.includes("CLASSIC ₹470 (AVAILABLE)"));
+
+  // Third session: verify FILLING FAST categories.
+  const thirdSession = ex.matched[2];
+
+  assert.equal(
+    findCategory(thirdSession, "PICTURE PERFECT")?.status,
+    "FILLING FAST"
+  );
+
+  assert.equal(
+    findCategory(thirdSession, "PRIME PLUS")?.status,
+    "FILLING FAST"
+  );
+
+  // Last two sessions: some categories sold out,
+  // but the overall showtime remains available.
+  for (const session of ex.matched.slice(3)) {
+    assert.equal(
+      findCategory(session, "RECLINER")?.status,
+      "SOLD OUT"
+    );
+
+    assert.equal(
+      findCategory(session, "CLASSIC")?.status,
+      "AVAILABLE"
+    );
+
+    assert.equal(session.availability, "AVAILABLE");
+  }
+});
+
+test("bookmyshow: marks showtime available when at least one category is bookable", () => {
+  const payload = makeBmsAvailabilityPayload([
+    "SOLD OUT",
+    "AVAILABLE",
+    "SOLD OUT",
+  ]);
+
+  const ex = bms.extract(payload, CFG, B_PARAMS);
+
+  assert.equal(ex.matched.length, 1);
+  assert.equal(ex.matched[0].availability, "AVAILABLE");
+});
+
+test("bookmyshow: marks showtime unknown when category availability is missing", () => {
+  const payload = makeBmsAvailabilityPayload([]);
+
+  const ex = bms.extract(payload, CFG, B_PARAMS);
+
+  assert.equal(ex.matched.length, 1);
+  assert.equal(ex.matched[0].availability, "UNKNOWN");
+  assert.deepEqual(ex.matched[0].categories, []);
+});
+
+test("bookmyshow: extracts and separates sessions from multiple theatres", () => {
+  const payload = load("bms-open-date.json");
+
+  // The fixture contains one venue card.
+  const venueCards = payload.data.showtimeWidgets[1].data[0].data;
+
+  assert.equal(venueCards.length, 1);
+
+  // Create a second venue card using the existing fixture structure.
+  const secondVenue = structuredClone(venueCards[0]);
+
+  secondVenue.id = "TEST_VENUE";
+  secondVenue.additionalData.venueCode = "TEST_VENUE";
+  secondVenue.additionalData.venueName = "Test Cinema, Puducherry";
+
+  // Give the copied sessions unique IDs.
+  for (const section of secondVenue.showtimesSections) {
+    for (const showtime of section.showtimes) {
+      const oldId = showtime.additionalData.sessionId;
+      showtime.additionalData.sessionId = `TEST_${oldId}`;
+    }
+  }
+
+  venueCards.push(secondVenue);
+
+  const ex = bms.extract(payload, CFG, B_PARAMS);
+
+  // Both theatres must be discovered.
+  assert.equal(ex.cinemaCount, 2);
+  assert.equal(ex.sessionCount, 10);
+
+  // Configured venue goes into matched.
+  assert.equal(ex.matched.length, 5);
+  assert.ok(
+    ex.matched.every((session) => session.cinema === "PVR: Palladium Mall, Ahmedabad")
+  );
+
+  // Other venue goes into the secondary bucket.
+  assert.equal(ex.other.length, 5);
+  assert.ok(
+    ex.other.every((session) => session.cinema === "Test Cinema, Puducherry")
+  );
+
+  assert.deepEqual(
+    ex.other.map((session) => session.sid),
+    ["TEST_37929", "TEST_37930", "TEST_37931", "TEST_37932", "TEST_37933"]
+  );
 });
 
 test("bookmyshow: a different venue code moves sessions to the secondary bucket", () => {
@@ -101,8 +286,14 @@ test("bookmyshow: a non-matching format filter yields nothing", () => {
 test("bookmyshow: a not-yet-on-sale response has no widgets and extracts to nothing", () => {
   const closed = load("bms-closed-date.json");
   assert.equal(closed.data.showtimeWidgets, undefined, "this is how 'not open yet' looks");
-  assert.deepEqual(bms.extract(closed, CFG, B_PARAMS),
-    { matched: [], other: [], cinemaCount: 0, sessionCount: 0, showDates: [] });
+  assert.deepEqual(bms.extract(closed, CFG, B_PARAMS), {
+    movie: "Avengers Endgame: Encore",
+    matched: [],
+    other: [],
+    cinemaCount: 0,
+    sessionCount: 0,
+    showDates: [],
+  });
 });
 
 // The 400 branch decides between "waiting for a listing" and "something is wrong",

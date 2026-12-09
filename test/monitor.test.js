@@ -22,8 +22,21 @@ const HB = new Date("2026-09-20T03:31:00Z"); // inside it
 const openInput = (extract, now = T0) => ({ kind: "open", extract, now });
 
 const EX_MATCH = {
-  matched: [{ sid: "111", cinema: "Test Cinema", time: "9:00 AM", audi: "SCREEN 9", format: "IMAX", avail: 100, total: 300, tiers: "CLASSIC ₹260 (66/66)" }],
-  other: [], cinemaCount: 3, sessionCount: 7, showDates: [],
+  matched: [{
+    sid: "111",
+    cinema: "Test Cinema",
+    time: "9:00 AM",
+    audi: "SCREEN 9",
+    format: "IMAX",
+    availability: "AVAILABLE",
+    avail: 100,
+    total: 300,
+    tiers: "CLASSIC ₹260 (AVAILABLE)",
+  }],
+  other: [],
+  cinemaCount: 3,
+  sessionCount: 7,
+  showDates: [],
 };
 const EX_NO_MATCH = { matched: [], other: [], cinemaCount: 3, sessionCount: 7, showDates: [] };
 const EX_EMPTY = { matched: [], other: [], cinemaCount: 0, sessionCount: 0, showDates: [] };
@@ -63,15 +76,99 @@ test("a match fires a max-priority alert once, re-firing only for new session id
 
 test("sessions without seat counts still render (BookMyShow shape)", () => {
   const bmsLike = {
-    matched: [{ sid: "37929", cinema: "PVR: Palladium", time: "08:00 AM", audi: "", format: "IMAX", avail: null, total: null, tiers: "CLASSIC ₹470 (AVAILABLE)" }],
+    matched: [{ sid: "37929", cinema: "PVR: Palladium", time: "08:00 AM", audi: "", format: "IMAX",availability: "AVAILABLE", avail: null, total: null, tiers: "CLASSIC ₹470 (AVAILABLE)" }],
     other: [], cinemaCount: 1, sessionCount: 5, showDates: [],
   };
   const d = decideProvider(defaultProviderState(), openInput(bmsLike), CFG, P2);
   const body = d.alerts[0].body;
-  assert.ok(body.includes("08:00 AM | PVR: Palladium | IMAX"), body);
+ assert.ok(body.includes("PVR: Palladium"), body);
+assert.ok(body.includes("Screen information unavailable"), body);
+assert.ok(body.includes("08:00 AM | IMAX"), body);
+assert.ok(body.includes("CLASSIC ₹470 (AVAILABLE)"), body);
   assert.ok(!body.includes("seats"), "no seat counts when the provider has none");
   assert.ok(d.alerts[0].title.includes("BookMyShow"));
 });
+
+test("SOLD_OUT sessions do not trigger BOOK NOW alerts", () => {
+  const soldOut = {
+    ...EX_MATCH,
+    matched: EX_MATCH.matched.map((s) => ({
+      ...s,
+      availability: "SOLD_OUT",
+    })),
+  };
+
+  const d = decideProvider(defaultProviderState(), openInput(soldOut), CFG, P);
+
+  assert.equal(d.alerts.filter((a) => a.priority === "5").length, 0);
+  assert.equal(d.baseState.sidsAlerted["111"], undefined);
+});
+
+test("SOLD_OUT to AVAILABLE transition triggers a new alert", () => {
+  let state = apply(
+    defaultProviderState(),
+    decideProvider(defaultProviderState(), openInput(EX_MATCH), CFG, P),
+  );
+
+  assert.ok(state.sidsAlerted["111"], "initially alerted");
+
+  const soldOut = {
+    ...EX_MATCH,
+    matched: EX_MATCH.matched.map((s) => ({
+      ...s,
+      availability: "SOLD_OUT",
+    })),
+  };
+
+  const soldOutDecision = decideProvider(state, openInput(soldOut), CFG, P);
+  assert.equal(soldOutDecision.alerts.filter((a) => a.priority === "5").length, 0);
+
+  state = apply(state, soldOutDecision);
+  assert.equal(state.sidsAlerted["111"], undefined, "sold-out session is re-armed");
+
+  const availableAgain = decideProvider(state, openInput(EX_MATCH), CFG, P);
+  assert.equal(availableAgain.alerts.filter((a) => a.priority === "5").length, 1);
+});
+
+test("UNKNOWN availability does not trigger BOOK NOW or erase dedupe state", () => {
+  const unknown = {
+    ...EX_MATCH,
+    matched: EX_MATCH.matched.map((s) => ({
+      ...s,
+      availability: "UNKNOWN",
+    })),
+  };
+
+  const first = decideProvider(defaultProviderState(), openInput(unknown), CFG, P);
+  assert.equal(first.alerts.filter((a) => a.priority === "5").length, 0);
+
+  const previouslyAlerted = {
+    ...defaultProviderState(),
+    sidsAlerted: { "111": true },
+  };
+
+  const next = decideProvider(previouslyAlerted, openInput(unknown), CFG, P);
+  assert.equal(next.alerts.filter((a) => a.priority === "5").length, 0);
+  assert.ok(next.baseState.sidsAlerted["111"], "UNKNOWN must preserve dedupe state");
+});
+
+test("API errors do not change previously alerted session state", () => {
+  const previousState = {
+    ...defaultProviderState(),
+    sidsAlerted: { "111": true },
+  };
+
+  const d = decideProvider(
+    previousState,
+    { kind: "error", reason: "HTTP 403", now: T0 },
+    CFG,
+    P,
+  );
+
+  assert.deepEqual(d.baseState.sidsAlerted, { "111": true });
+  assert.equal(d.alerts.filter((a) => a.priority === "5").length, 0);
+});
+
 
 test("sessions at other venues ride along as secondary lines, untracked", () => {
   const withOther = {

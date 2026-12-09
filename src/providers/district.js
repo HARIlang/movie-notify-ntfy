@@ -48,7 +48,11 @@ export async function check(cfg, p, date) {
   } catch (err) {
     throw new CheckError(`fetch failed: ${err.message}`);
   }
-  if (res.status === 204) return { kind: "closed" };
+  if (res.status === 204) {
+  console.log("[district] DEBUG: HTTP 204 - no showtime data");
+  return { kind: "closed" };
+}
+  // if (res.status === 204) return { kind: "closed" };
   if (res.status === 200) {
     try {
       return { kind: "open", data: await res.json() };

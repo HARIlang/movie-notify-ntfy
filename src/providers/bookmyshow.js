@@ -32,6 +32,63 @@ async function getClient(cfg) {
 /** BMS dates are YYYYMMDD; the rest of the app speaks YYYY-MM-DD. */
 export const toDateCode = (isoDate) => isoDate.replaceAll("-", "");
 
+const BOOKABLE_STATUSES = new Set([
+  "AVAILABLE",
+  "FILLING FAST",
+  "ALMOST FULL",
+]);
+
+const KNOWN_STATUSES = new Set([
+  ...BOOKABLE_STATUSES,
+  "SOLD OUT",
+]);
+
+/**
+ * Normalize the availability text returned by BookMyShow.
+ * Unknown or missing values must never be treated as bookable.
+ */
+export function normalizeSeatStatus(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    return "UNKNOWN";
+  }
+
+  const status = value.trim().toUpperCase().replace(/\s+/g, " ");
+
+  return KNOWN_STATUSES.has(status) ? status : "UNKNOWN";
+}
+
+/**
+ * Calculate showtime availability from its seat categories.
+ */
+
+export function evaluateShowtimeAvailability(categories) {
+  if (!Array.isArray(categories) || categories.length === 0) {
+    return "UNKNOWN";
+  }
+
+  const statuses = categories.map((category) => {
+    if (!category || typeof category !== "object") {
+      return "UNKNOWN";
+    }
+
+    return category.status;
+  });
+
+  // One confirmed bookable category is enough.
+  if (statuses.some((status) => BOOKABLE_STATUSES.has(status))) {
+    return "AVAILABLE";
+  }
+
+  // Only classify as sold out when every category is confirmed sold out.
+  if (statuses.every((status) => status === "SOLD OUT")) {
+    return "SOLD_OUT";
+  }
+
+  return "UNKNOWN";
+}
+
+
+
 function apiUrl(p, date) {
   const q = new URLSearchParams({
     etCodes: p.eventCode,
@@ -94,19 +151,50 @@ function collectVenueCards(node, out = []) {
   return out;
 }
 
-/** Seat tiers live in the double-tap bottom sheet: type, price and an availability word. */
-function tiersOf(showtime, cfg) {
-  const widgets = showtime?.customGestureCTA?.additionalData?.bottomSheetData?.widgets ?? [];
+
+/**
+ * Extract seat categories from the BMS double-tap bottom sheet.
+ * BMS uses the property name "seatAvalibility" (with this spelling).
+ */
+function categoriesOf(showtime) {
+  const widgets =
+    showtime?.customGestureCTA?.additionalData?.bottomSheetData?.widgets ?? [];
+
+  if (!Array.isArray(widgets)) return [];
+
   return widgets
-    .filter((w) => w?.variableData?.seatType)
-    .map((w) => {
-      const v = w.variableData;
-      const cost = String(v.seatCost || "").replace(/[^\d.]/g, "");
-      const price = cost ? `${cfg.currency}${Math.round(Number(cost))}` : "";
-      return `${v.seatType} ${price} (${v.seatAvalibility || ""})`.replace(/\s+/g, " ").trim();
+    .filter((widget) => widget?.variableData?.seatType)
+    .map((widget) => {
+      const v = widget.variableData;
+
+      const rawCost = String(v.seatCost ?? "").replace(/[^\d.]/g, "");
+      const parsedCost = rawCost ? Number(rawCost) : null;
+
+      return {
+        name: String(v.seatType).trim(),
+        price: Number.isFinite(parsedCost) ? Math.round(parsedCost) : null,
+        status: normalizeSeatStatus(v.seatAvalibility),
+        rawStatus: v.seatAvalibility ?? null,
+      };
+    });
+}
+
+/**
+ * Keep the existing human-readable tier summary for notification compatibility.
+ */
+function tiersOf(categories, cfg) {
+  return categories
+    .map(({ name, price, status }) => {
+      const formattedPrice =
+        price !== null ? `${cfg.currency}${price}` : "";
+
+      return `${name} ${formattedPrice} (${status})`
+        .replace(/\s+/g, " ")
+        .trim();
     })
     .join(" · ");
 }
+
 
 function formatOf(showtime) {
   return String(showtime.screenAttr || showtime?.additionalData?.attributes || "");
@@ -118,8 +206,16 @@ function isMatch(showtime, p) {
 }
 
 export function extract(data, cfg, p) {
+  const movie = data?.data?.header?.title?.text ?? "Unknown movie";
   const cards = collectVenueCards(data?.data?.showtimeWidgets ?? []);
-  const out = { matched: [], other: [], cinemaCount: cards.length, sessionCount: 0, showDates: [] };
+const out = {
+  movie,
+  matched: [],
+  other: [],
+  cinemaCount: cards.length,
+  sessionCount: 0,
+  showDates: [],
+};
   for (const card of cards) {
     const info = card.additionalData ?? {};
     const name = info.venueName || info.venueCode || "unknown venue";
@@ -128,18 +224,27 @@ export function extract(data, cfg, p) {
         out.sessionCount++;
         if (!isMatch(st, p)) continue;
         const ad = st.additionalData ?? {};
-        const session = {
-          sid: String(ad.sessionId || `${info.venueCode}-${ad.showTimeCode || st.title}`),
-          cinema: name,
-          // BMS already returns local wall-clock time, so no timezone shift is applied.
-          time: ad.showTime || st.title || "",
-          audi: "",
-          format: formatOf(st),
-          // BMS exposes availability words per tier, never exact seat counts.
-          avail: null,
-          total: null,
-          tiers: tiersOf(st, cfg),
-        };
+        
+const categories = categoriesOf(st);
+const availability = evaluateShowtimeAvailability(categories);
+
+const session = {
+  sid: String(ad.sessionId || `${info.venueCode}-${ad.showTimeCode || st.title}`),
+  cinema: name,
+  time: ad.showTime || st.title || "",
+  audi: "",
+  format: formatOf(st),
+
+  // Structured availability data
+  availability,
+  categories,
+
+  // Keep existing fields for compatibility with current monitor code
+  avail: null,
+  total: null,
+  tiers: tiersOf(categories, cfg),
+};
+
         const wanted = !p.venueId || String(info.venueCode) === String(p.venueId);
         (wanted ? out.matched : out.other).push(session);
       }
