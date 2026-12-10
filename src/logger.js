@@ -1,10 +1,12 @@
+
 import {
   cursorTo,
   clearScreenDown,
 } from "node:readline";
 
 const TIME_ZONE = "Asia/Kolkata";
-const DASHBOARD_WIDTH = 56;
+const DASHBOARD_WIDTH = 100;
+const COUNTDOWN_INTERVAL_MS = 1000;
 
 const timestampFormatter = new Intl.DateTimeFormat("en-IN", {
   timeZone: TIME_ZONE,
@@ -20,6 +22,8 @@ const timestampFormatter = new Intl.DateTimeFormat("en-IN", {
 let dashboard = null;
 let renderTimer = null;
 let cursorHidden = false;
+let countdownRow = -1;
+let dashboardBottomRow = 0;
 
 function timestamp() {
   return timestampFormatter.format(new Date());
@@ -30,7 +34,7 @@ function pad(value, width = 20) {
 }
 
 function divider() {
-  return "━".repeat(DASHBOARD_WIDTH);
+  return "━".repeat(56);
 }
 
 function countdown() {
@@ -74,16 +78,14 @@ function bookingStatusDisplay() {
   }
 }
 
-function renderDashboard() {
-  if (!dashboard || !process.stdout.isTTY) {
-    return;
-  }
-
+function buildDashboardLines() {
   const intervalSeconds = Math.round(
     dashboard.intervalMs / 1000,
   );
 
-  const lines = [
+  const countdownLine = `                      ${countdown()}`;
+
+  return [
     divider(),
     "                 MOVIE TICKET MONITOR",
     divider(),
@@ -108,23 +110,58 @@ function renderDashboard() {
     "                  NEXT API REQUEST",
     divider(),
     "",
-    `                      ${countdown()}`,
+    countdownLine,
     "",
-    `             Next check in ${intervalSeconds} seconds`,
+    `  Status Server: ${dashboard.statusServer}`,
     "",
     divider(),
     `  ${dashboard.lastEvent || "Waiting for booking availability..."}`,
     "",
-    `  Status Server: ${dashboard.statusServer}`,
+    `  Next check in ${intervalSeconds} seconds`,
     divider(),
   ];
+}
 
-  // Move cursor to the beginning and clear the old dashboard.
-  // This redraws the same terminal area instead of appending new lines.
+function renderDashboard() {
+  if (!dashboard || !process.stdout.isTTY) {
+    return;
+  }
+
+  const lines = buildDashboardLines();
+
+  countdownRow = lines.findIndex(
+    (line) => line === `                      ${countdown()}`,
+  );
+
+  dashboardBottomRow = lines.length - 1;
+
   cursorTo(process.stdout, 0, 0);
   clearScreenDown(process.stdout);
 
   process.stdout.write(lines.join("\n"));
+}
+
+function renderCountdown() {
+  if (
+    !dashboard ||
+    !process.stdout.isTTY ||
+    countdownRow < 0
+  ) {
+    return;
+  }
+
+  const countdownLine = `                      ${countdown()}`;
+
+  // Update only the countdown row.
+  // The rest of the dashboard is untouched.
+  cursorTo(process.stdout, 0, countdownRow);
+
+  process.stdout.write(
+    countdownLine.padEnd(DASHBOARD_WIDTH, " "),
+  );
+
+  // Keep the cursor at the bottom of the dashboard.
+  cursorTo(process.stdout, 0, dashboardBottomRow);
 }
 
 function setLastEvent(level, message) {
@@ -167,15 +204,18 @@ export function configureDashboard(config) {
 
   if (renderTimer) {
     clearInterval(renderTimer);
+    renderTimer = null;
   }
 
   renderDashboard();
 
-  // Display-only countdown refresh.
-  // This timer never triggers API requests.
-  renderTimer = setInterval(() => {
-    renderDashboard();
-  }, 1000);
+  // Countdown only. Never triggers an API request.
+  if (process.stdout.isTTY) {
+    renderTimer = setInterval(
+      renderCountdown,
+      COUNTDOWN_INTERVAL_MS,
+    );
+  }
 }
 
 export function updateDashboard(patch) {
@@ -183,6 +223,7 @@ export function updateDashboard(patch) {
 
   Object.assign(dashboard, patch);
 
+  // Full redraw only when dashboard data changes.
   renderDashboard();
 }
 
@@ -225,13 +266,16 @@ export const logger = {
   },
 };
 
-process.on("exit", () => {
+function cleanupDashboard() {
   if (renderTimer) {
     clearInterval(renderTimer);
+    renderTimer = null;
   }
 
   if (cursorHidden && process.stdout.isTTY) {
     process.stdout.write("\x1B[?25h");
     cursorHidden = false;
   }
-});
+}
+
+process.on("exit", cleanupDashboard);
