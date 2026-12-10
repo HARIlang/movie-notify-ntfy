@@ -290,26 +290,14 @@ export function decideProvider(pstate, input, cfg, p) {
   base.missing = missing;
 
   // Handle the entire date becoming unavailable after it was opened.
+  // Do not send withdrawal notifications.
+  // Keep internal re-arm logic so future sessions can trigger alerts.
   if (effectiveKind === "closed" && pstate.dateOpenAlerted) {
     base.closedTicks = (pstate.closedTicks ?? 0) + 1;
 
     if (base.closedTicks >= REARM_AFTER) {
-      // Re-arm immediately. This must not depend on notification delivery.
       base.dateOpenAlerted = false;
       base.closedTicks = 0;
-
-      alerts.push(
-        tag({
-          title: `${formatTargetDate(cfg.targetDate)} shows withdrawn on ${p.label}`,
-          priority: "3",
-          tags: "arrows_counterclockwise",
-          click: p.bookingUrl,
-          body:
-            `${p.label} is no longer listing shows for ${cfg.targetDate}. ` +
-            `The monitor is re-armed and will send another booking alert if shows return.`,
-          statePatch: {},
-        }),
-      );
     }
   } else if (pstate.closedTicks) {
     base.closedTicks = 0;
