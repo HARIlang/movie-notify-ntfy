@@ -246,9 +246,19 @@ function createInitialNotification(cfg, results) {
       `${label}: ${status}${details ? `\n${details}` : ""}`,
   );
 
+  // Collect unique movie names from the configured providers.
+  const movieNames = [
+    ...new Set(
+      results
+        .map(({ movie }) => movie?.trim())
+        .filter(Boolean),
+    ),
+  ];
+
   const body = [
     "MOVIE TICKET MONITOR",
     "",
+    `Movie Name: ${movieNames.join(" + ") || "Unknown movie"}`,
     `Movie ID: ${getMovieIds(cfg)}`,
     `Target Date: ${cfg.targetDate}`,
     `Provider: ${cfg.providers.map((p) => p.label).join(" + ")}`,
@@ -275,8 +285,8 @@ function createInitialNotification(cfg, results) {
 /**
  * Execute one monitoring tick.
  *
- * initialStatus=true combines the first provider alerts into one
- * startup notification instead of sending separate notifications.
+ * initialStatus=true sends one startup status notification first, then
+ * sends any first-tick provider alerts as separate notifications.
  */
 export async function tick(cfg, { initialStatus = false } = {}) {
   const now = new Date();
@@ -346,16 +356,17 @@ export async function tick(cfg, { initialStatus = false } = {}) {
 
         initialResults.push({
           label: p.label,
+          movie: input.extract?.movie ?? null,
           status,
           details,
         });
 
-        // Apply these patches only after the combined startup notification
-        // is successfully delivered.
+        // Keep first-tick provider alerts separate from the startup summary.
+        // Their state patches are applied only after each alert is delivered.
         for (const alert of alerts) {
           initialPatches.push({
             provider: p.key,
-            statePatch: alert.statePatch,
+            alert,
           });
         }
       } else {
@@ -383,7 +394,8 @@ export async function tick(cfg, { initialStatus = false } = {}) {
     logger.warn("Monitoring target date has expired.");
   }
 
-  // Send exactly one combined notification on the first monitoring tick.
+  // Send the startup status notification first. Any provider availability
+  // alerts collected during this tick are sent separately afterward.
   if (initialStatus) {
     const results = expired
       ? [{
@@ -402,12 +414,15 @@ export async function tick(cfg, { initialStatus = false } = {}) {
         `Initial status notification sent: ${startupAlert.title}`,
       );
 
-      // Preserve the existing duplicate-prevention behavior.
+      // Send first-tick availability alerts separately, after the startup
+      // status notification. Apply each state patch only after delivery.
       for (const item of initialPatches) {
-        merged.providers[item.provider] = {
-          ...merged.providers[item.provider],
-          ...item.statePatch,
-        };
+        await send(item.alert, () => {
+          merged.providers[item.provider] = {
+            ...merged.providers[item.provider],
+            ...item.alert.statePatch,
+          };
+        });
       }
     } catch (err) {
       logger.error(
@@ -424,7 +439,7 @@ export async function tick(cfg, { initialStatus = false } = {}) {
 
   if (initialStatus) {
     // Do not send separate heartbeat/retirement notifications during
-    // the startup tick. The startup notification is the only push.
+    // the startup tick. Provider availability alerts were handled above.
     if (expired) {
       for (const alert of global.alerts) {
         Object.assign(merged, alert.statePatch);
