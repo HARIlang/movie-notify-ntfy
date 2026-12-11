@@ -476,94 +476,109 @@ function printStartupBanner(cfg) {
   logger.info("Monitor started");
 }
 
+
 function startStatusServer(cfg) {
-  createServer(async (req, res) => {
-    const send = (code, obj) => {
-      res.writeHead(code, {
-        "content-type": "application/json; charset=utf-8",
-      });
+  return new Promise((resolve, reject) => {
+    const server = createServer(async (req, res) => {
+      const send = (code, obj) => {
+        res.writeHead(code, {
+          "content-type": "application/json; charset=utf-8",
+        });
 
-      res.end(JSON.stringify(obj, null, 1));
-    };
-
-    try {
-      const url = new URL(req.url, "http://localhost");
-
-      if (url.pathname === "/healthz") {
-        return send(200, { ok: true });
-      }
-
-      const state = readState(cfg);
-
-      const out = {
-        now: new Date().toISOString(),
-        targetDate: cfg.targetDate,
-
-        watching: Object.fromEntries(
-          cfg.providers.map((p) => [
-            p.key,
-            {
-              movie: p.contentId ?? p.eventCode,
-              variant:
-                p.movieCode ||
-                p.language ||
-                "(any language/format variant)",
-              venue: p.venueId || "(any venue)",
-              format:
-                [p.formatTag, p.formatMatch].filter(Boolean).join(" or ") ||
-                "(any format)",
-            },
-          ]),
-        ),
-
-        proxied: Boolean(cfg.dispatcher),
-        retired: state.retired,
-        lastTick,
-        state,
+        res.end(JSON.stringify(obj, null, 1));
       };
 
-      if (url.searchParams.get("force") === "1") {
-        out.live = {};
+      try {
+        const url = new URL(req.url, "http://localhost");
 
-        for (const p of cfg.providers) {
-          try {
-            const r = await p.module.check(cfg, p, cfg.targetDate);
+        if (url.pathname === "/healthz") {
+          return send(200, { ok: true });
+        }
 
-            out.live[p.key] =
-              r.kind === "open"
-                ? {
-                    kind: "open",
-                    ...p.module.extract(r.data, cfg, p),
-                  }
-                : { kind: "closed" };
-          } catch (err) {
-            out.live[p.key] = {
-              kind: "error",
-              reason: String(err.message ?? err),
-            };
+        const state = readState(cfg);
+
+        const out = {
+          now: new Date().toISOString(),
+          targetDate: cfg.targetDate,
+
+          watching: Object.fromEntries(
+            cfg.providers.map((p) => [
+              p.key,
+              {
+                movie: p.contentId ?? p.eventCode,
+                variant:
+                  p.movieCode ||
+                  p.language ||
+                  "(any language/format variant)",
+                venue: p.venueId || "(any venue)",
+                format:
+                  [p.formatTag, p.formatMatch].filter(Boolean).join(" or ") ||
+                  "(any format)",
+              },
+            ]),
+          ),
+
+          proxied: Boolean(cfg.dispatcher),
+          retired: state.retired,
+          lastTick,
+          state,
+        };
+
+        if (url.searchParams.get("force") === "1") {
+          out.live = {};
+
+          for (const p of cfg.providers) {
+            try {
+              const r = await p.module.check(cfg, p, cfg.targetDate);
+
+              out.live[p.key] =
+                r.kind === "open"
+                  ? {
+                      kind: "open",
+                      ...p.module.extract(r.data, cfg, p),
+                    }
+                  : { kind: "closed" };
+            } catch (err) {
+              out.live[p.key] = {
+                kind: "error",
+                reason: String(err.message ?? err),
+              };
+            }
           }
         }
-      }
 
-      send(200, out);
-    } catch (err) {
-      send(500, {
-        error: String(err.message ?? err),
-      });
-    }
-  }).listen(cfg.port, "0.0.0.0", () => {
-    logger.success(`Status server running on port ${cfg.port}`);
+        send(200, out);
+      } catch (err) {
+        send(500, {
+          error: String(err.message ?? err),
+        });
+      }
+    });
+
+    server.once("error", reject);
+
+    server.listen(0, "0.0.0.0", () => {
+      const actualPort = server.address().port;
+
+      cfg.port = actualPort;
+
+      logger.success(`Status server running on port ${actualPort}`);
+
+      resolve(actualPort);
+    });
   });
 }
+
+
 
 const cfg = loadConfig();
 
 await attachProxy(cfg);
 
 if (process.argv.includes("--loop")) {
-  printStartupBanner(cfg);
+  await startStatusServer(cfg);
 
-  startStatusServer(cfg);
+  printStartupBanner(cfg);
 
   for (const sig of ["SIGINT", "SIGTERM"]) {
     process.on(sig, () => {

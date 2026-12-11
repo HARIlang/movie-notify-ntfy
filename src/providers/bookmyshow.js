@@ -384,11 +384,7 @@ export function extract(data, cfg, p) {
           tiers: tiersOf(categories, cfg),
         };
 
-        const wanted =
-          !p.venueId ||
-          String(info.venueCode) === String(p.venueId);
-
-        (wanted ? out.matched : out.other).push(session);
+      out.matched.push(session);
       }
     }
   }
